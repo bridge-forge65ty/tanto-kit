@@ -1,11 +1,10 @@
 import { DEFAULT_CONNECTORS_CONFIG } from '../../common/connectors';
-import { RONIN_WALLET_RDNS } from '../../common/constant';
 import { ReconnectStorage } from '../../common/storage';
-import { requestEIP6963Providers } from '../../providers';
+import { requestLegacyRoninProvider, requestRoninProviders } from '../../providers';
 import { IConnectorConfigs } from '../../types/connector';
 import { ConnectorError, ConnectorErrorType } from '../../types/connector-error';
 import { EIP1193Event, IEIP1193Provider } from '../../types/eip1193';
-import { checkRoninInstalled, numberToHex } from '../../utils';
+import { numberToHex } from '../../utils';
 import { BaseConnector } from '../base/BaseConnector';
 
 interface IRoninWalletConnectorConfigs extends Partial<IConnectorConfigs> {
@@ -14,45 +13,27 @@ interface IRoninWalletConnectorConfigs extends Partial<IConnectorConfigs> {
 
 export class RoninWalletConnector extends BaseConnector {
   readonly isRonin: boolean;
-  private isUseEIP6963: boolean;
   private provider?: IEIP1193Provider;
+  private readonly isUseEIP6963: boolean;
 
   constructor(configs?: IRoninWalletConnectorConfigs) {
-    super({ ...DEFAULT_CONNECTORS_CONFIG.RONIN_WALLET, ...configs });
+    const { isUseEIP6963 = true, ...restConfigs } = configs ?? {};
+    super({ ...DEFAULT_CONNECTORS_CONFIG.RONIN_WALLET, ...restConfigs });
+
+    this.isUseEIP6963 = isUseEIP6963;
     this.isRonin = true;
-    this.isUseEIP6963 = false;
   }
 
-  private getEIP6963Provider = async () => {
-    const providersDetail = await requestEIP6963Providers();
-    const roninProvider = providersDetail.find(({ info }) => info.rdns === RONIN_WALLET_RDNS)?.provider;
-    if (roninProvider) {
-      this.provider = roninProvider;
-      return this.provider;
-    } else {
-      throw new ConnectorError(ConnectorErrorType.PROVIDER_NOT_FOUND);
-    }
-  };
-
-  private getLegacyProvider = async () => {
-    if (checkRoninInstalled()) {
-      this.provider = window.ronin?.provider as IEIP1193Provider;
-      return this.provider;
-    } else {
-      throw new ConnectorError(ConnectorErrorType.NOT_INSTALLED);
-    }
-  };
-
   async getProvider() {
-    if (this.provider) {
-      return this.provider;
+    if (!this.provider) {
+      this.provider = this.isUseEIP6963 ? await requestRoninProviders() : await requestLegacyRoninProvider();
     }
-
-    return this.isUseEIP6963 ? this.getEIP6963Provider() : this.getLegacyProvider();
+    return this.provider;
   }
 
   async connect(chainId?: number) {
     const provider = await this.getProvider();
+
     if (!provider) {
       throw new ConnectorError(ConnectorErrorType.PROVIDER_NOT_FOUND);
     }
@@ -62,7 +43,9 @@ export class RoninWalletConnector extends BaseConnector {
       await this.switchChain(chainId);
     }
     this.setupProviderListeners();
-    ReconnectStorage.set(this.id);
+    this.emit(EIP1193Event.CONNECT, { chainId: numberToHex(chainId ?? currentChainId) });
+
+    ReconnectStorage.add(this.id);
 
     return {
       provider,
@@ -72,6 +55,7 @@ export class RoninWalletConnector extends BaseConnector {
   }
 
   async disconnect() {
+    ReconnectStorage.remove(this.id);
     this.removeAllListeners();
     this.removeProviderListeners();
   }
